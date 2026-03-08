@@ -52,3 +52,6 @@ Thumbs.db
 # Logs
 *.log
 logs/
+
+# Node (if using cloudflared locally)
+node_modules/
