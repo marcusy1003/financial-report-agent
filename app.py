@@ -8,24 +8,30 @@ import sys
 import tempfile
 from datetime import datetime
 from typing import List, Dict, Any
-import pandas as pd
+import traceback
 
 # 添加src到路径
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from src.pdf_parser import PDFParser
-from src.llm_extractor import LLMExtractor, FinancialData
-from src.standardizer import StandardConverter, AccountingStandard
-from src.excel_generator import ExcelGenerator
-
-
-# 页面配置
+# 页面配置（必须在最前面）
 st.set_page_config(
     page_title="财报智能处理 Agent",
     page_icon="📊",
     layout="wide",
     initial_sidebar_state="expanded"
 )
+
+# 错误处理包装器
+try:
+    import pandas as pd
+    from src.pdf_parser import PDFParser
+    from src.llm_extractor import LLMExtractor, FinancialData
+    from src.standardizer import StandardConverter, AccountingStandard
+    from src.excel_generator import ExcelGenerator
+    MODULES_LOADED = True
+except Exception as e:
+    MODULES_LOADED = False
+    ERROR_MSG = f"模块加载失败: {str(e)}\n{traceback.format_exc()}"
 
 # 自定义CSS样式
 st.markdown("""
@@ -77,7 +83,7 @@ def save_uploaded_file(uploaded_file) -> str:
 
 def process_single_report(
     file_path: str,
-    target_standard: AccountingStandard,
+    target_standard: Any,
     use_llm: bool = False,
     api_key: str = None
 ) -> Dict[str, Any]:
@@ -129,6 +135,13 @@ def process_single_report(
 def main():
     """主应用"""
     
+    # 检查模块加载
+    if not MODULES_LOADED:
+        st.error("⚠️ 应用初始化失败")
+        st.code(ERROR_MSG, language="python")
+        st.info("请检查依赖是否正确安装。如果是Streamlit Cloud，请尝试重启应用。")
+        return
+    
     # 页面标题
     st.markdown('<div class="main-header">📊 财报智能处理 Agent</div>', unsafe_allow_html=True)
     st.markdown('<div class="sub-header">自动化财报阅读与对比分析工具，替代繁琐的手动数据提取工作</div>', unsafe_allow_html=True)
@@ -139,16 +152,20 @@ def main():
         
         # 会计准则选择
         st.subheader("标准化设置")
-        target_standard = st.selectbox(
-            "目标会计准则",
-            options=[
-                ("CAS - 中国企业会计准则", AccountingStandard.CAS),
-                ("IFRS - 国际财务报告准则", AccountingStandard.IFRS),
-                ("US GAAP - 美国通用会计准则", AccountingStandard.US_GAAP),
-                ("HKFRS - 香港财务报告准则", AccountingStandard.HKFRS)
-            ],
-            format_func=lambda x: x[0]
-        )[1]
+        try:
+            target_standard = st.selectbox(
+                "目标会计准则",
+                options=[
+                    ("CAS - 中国企业会计准则", AccountingStandard.CAS),
+                    ("IFRS - 国际财务报告准则", AccountingStandard.IFRS),
+                    ("US GAAP - 美国通用会计准则", AccountingStandard.US_GAAP),
+                    ("HKFRS - 香港财务报告准则", AccountingStandard.HKFRS)
+                ],
+                format_func=lambda x: x[0]
+            )[1]
+        except Exception as e:
+            st.error(f"配置加载失败: {e}")
+            target_standard = None
         
         # LLM设置
         st.subheader("智能提取设置")
@@ -209,6 +226,10 @@ def main():
     
     # 处理按钮
     if uploaded_files and st.button("🚀 开始分析处理", type="primary", use_container_width=True):
+        if target_standard is None:
+            st.error("配置加载失败，请刷新页面重试")
+            return
+            
         progress_bar = st.progress(0)
         status_text = st.empty()
         
@@ -235,18 +256,23 @@ def main():
                 
             except Exception as e:
                 st.error(f"处理失败 {uploaded_file.name}: {str(e)}")
+                st.code(traceback.format_exc())
         
         progress_bar.empty()
         status_text.empty()
         
         # 生成Excel
         if st.session_state.processed_data:
-            generator = ExcelGenerator(output_dir="output")
-            output_path = generator.generate_comparison_excel(
-                st.session_state.processed_data
-            )
-            st.session_state.output_file = output_path
-            st.rerun()
+            try:
+                generator = ExcelGenerator(output_dir="output")
+                output_path = generator.generate_comparison_excel(
+                    st.session_state.processed_data
+                )
+                st.session_state.output_file = output_path
+                st.rerun()
+            except Exception as e:
+                st.error(f"生成Excel失败: {e}")
+                st.code(traceback.format_exc())
     
     # 显示处理结果
     if st.session_state.processed_data:
@@ -254,9 +280,9 @@ def main():
         st.subheader("📈 处理结果预览")
         
         # 公司概览
-        cols = st.columns(len(st.session_state.processed_data))
+        cols = st.columns(min(len(st.session_state.processed_data), 3))
         for i, data in enumerate(st.session_state.processed_data):
-            with cols[i]:
+            with cols[i % len(cols)]:
                 with st.container():
                     st.markdown('<div class="company-card">', unsafe_allow_html=True)
                     st.write(f"**{data.get('company_name', f'公司{i+1}')}**")
@@ -264,52 +290,25 @@ def main():
                     st.write(f"📋 {data.get('original_standard', 'Unknown')} → {data.get('target_standard', '')}")
                     st.markdown('</div>', unsafe_allow_html=True)
         
-        # 详细数据预览
-        with st.expander("查看详细数据", expanded=False):
-            for i, data in enumerate(st.session_state.processed_data):
-                st.write(f"**{data.get('company_name', f'公司{i+1}')}**")
-                
-                tabs = st.tabs(["资产负债表", "利润表", "现金流量表"])
-                
-                with tabs[0]:
-                    df = pd.DataFrame(
-                        list(data.get('balance_sheet', {}).items()),
-                        columns=['项目', '金额']
-                    )
-                    st.dataframe(df, use_container_width=True, hide_index=True)
-                
-                with tabs[1]:
-                    df = pd.DataFrame(
-                        list(data.get('income_statement', {}).items()),
-                        columns=['项目', '金额']
-                    )
-                    st.dataframe(df, use_container_width=True, hide_index=True)
-                
-                with tabs[2]:
-                    df = pd.DataFrame(
-                        list(data.get('cash_flow', {}).items()),
-                        columns=['项目', '金额']
-                    )
-                    st.dataframe(df, use_container_width=True, hide_index=True)
-                
-                st.divider()
-        
         # 下载按钮
         if st.session_state.output_file and os.path.exists(st.session_state.output_file):
             st.divider()
             st.subheader("💾 下载结果")
             
-            with open(st.session_state.output_file, "rb") as f:
-                file_name = os.path.basename(st.session_state.output_file)
-                st.download_button(
-                    label=f"📥 下载对比分析表 ({file_name})",
-                    data=f,
-                    file_name=file_name,
-                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                    use_container_width=True
-                )
-            
-            st.success(f"✅ Excel文件已生成，包含 {len(st.session_state.processed_data)} 家公司的对比数据")
+            try:
+                with open(st.session_state.output_file, "rb") as f:
+                    file_name = os.path.basename(st.session_state.output_file)
+                    st.download_button(
+                        label=f"📥 下载对比分析表 ({file_name})",
+                        data=f,
+                        file_name=file_name,
+                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        use_container_width=True
+                    )
+                
+                st.success(f"✅ Excel文件已生成，包含 {len(st.session_state.processed_data)} 家公司的对比数据")
+            except Exception as e:
+                st.error(f"读取文件失败: {e}")
 
 
 if __name__ == "__main__":
